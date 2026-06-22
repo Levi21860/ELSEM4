@@ -574,7 +574,7 @@ async function startServer() {
   // ── Remote agent telemetry over Socket.IO ────────────────────────────────
   io.on('connection', (socket) => {
     socket.on('agent:telemetry', (telemetry: any) => {
-      const { agentName = 'Remote Agent', agentId: aId = 'remote', connectionCount = 0,
+      const { agentName = 'Remote Agent', agentId: aId, connectionCount = 0,
         tcpCount = 0, udpCount = 0, synLikeCount = 0, establishedCount = 0,
         uniqueRemotePorts = 0, rxSec = 0, txSec = 0, localIp = 'remote' } = telemetry;
 
@@ -601,12 +601,22 @@ async function startServer() {
       const anomScore = pred !== 'NORMAL'
         ? Math.min(0.95, 0.65 + connectionCount / 500)
         : Math.min(0.65, connectionCount / 450 + byteRate / 20_000_000);
+      const agentRecord = agentManager.upsertFromTelemetry({
+        ...telemetry,
+        agentId: aId,
+        agentName,
+        localIp,
+        trafficVolume: byteRate,
+        anomalyScore: anomScore
+      });
+      const nodeId = agentRecord.id;
+      const nodeName = agentRecord.name;
 
       const shap = computeLocalSHAP(feats, FEATURE_NAMES, pred, anomScore);
-      shapStorage.save(shap, aId, agentName);
+      shapStorage.save(shap, nodeId, nodeName);
 
       graphEngine.addTrafficEvent({
-        sourceId: aId, sourceName: agentName, sourceType: 'agent',
+        sourceId: nodeId, sourceName: nodeName, sourceType: 'agent',
         destId: localIp, destName: localIp, destType: 'ip',
         threatScore: anomScore, volume: byteRate,
         protocol: 'TCP', prediction: pred, shapSummary: shap.summary
@@ -614,7 +624,7 @@ async function startServer() {
 
       io.emit('agent_live_data', {
         ...telemetry, prediction: pred, anomalyScore: anomScore,
-        shap, nodeId: aId, nodeName: agentName
+        shap, nodeId, nodeName
       });
     });
   });

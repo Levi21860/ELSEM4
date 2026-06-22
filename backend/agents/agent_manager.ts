@@ -105,6 +105,60 @@ export function createAgentManager(db: Database.Database, io: SocketServer) {
     return rest;
   };
 
+  const upsertFromTelemetry = (telemetry: {
+    agentId?: string | null;
+    agentName?: string;
+    localIp?: string;
+    uptime?: number;
+    trafficVolume?: number;
+    rxSec?: number;
+    txSec?: number;
+    threatScore?: number;
+    anomalyScore?: number;
+    platform?: string;
+    osRelease?: string;
+  }): AgentRecord => {
+    const name = telemetry.agentName || 'Remote Agent';
+    const ip = telemetry.localIp || 'remote';
+    const id = telemetry.agentId || Object.values(agentStore).find(a => a.name === name && a.ip === ip)?.id || randomUUID();
+    const now = new Date().toISOString();
+    const trafficVolume = Number(telemetry.trafficVolume ?? ((telemetry.rxSec || 0) + (telemetry.txSec || 0)));
+    const threatScore = Number(telemetry.threatScore ?? telemetry.anomalyScore ?? 0);
+    const osInfo = [telemetry.platform, telemetry.osRelease].filter(Boolean).join(' ') || '';
+
+    if (agentStore[id]) {
+      const agent = agentStore[id];
+      agent._lastHeartbeatMs = Date.now();
+      agent.status = 'online';
+      agent.last_seen = now;
+      agent.uptime = Number(telemetry.uptime || 0);
+      agent.traffic_volume = trafficVolume;
+      agent.threat_score = threatScore;
+      if (osInfo) agent.os_info = osInfo;
+      db.prepare('UPDATE agents SET status=?,last_seen=CURRENT_TIMESTAMP,uptime=?,traffic_volume=?,threat_score=?,os_info=? WHERE id=?')
+        .run('online', agent.uptime, trafficVolume, threatScore, agent.os_info, id);
+      io.emit('agent_heartbeat', { id, uptime: agent.uptime, traffic_volume: trafficVolume, threat_score: threatScore, status: 'online' });
+      return getById(id)!;
+    }
+
+    const record: AgentStore[string] = {
+      id, name, ip, status: 'online',
+      registered_at: now, last_seen: now,
+      uptime: Number(telemetry.uptime || 0),
+      traffic_volume: trafficVolume,
+      threat_score: threatScore,
+      version: 'socket',
+      os_info: osInfo,
+      _registeredMs: Date.now(),
+      _lastHeartbeatMs: Date.now()
+    };
+    agentStore[id] = record;
+    db.prepare('INSERT INTO agents (id,name,ip,status,registered_at,last_seen,uptime,traffic_volume,threat_score,version,os_info) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+      .run(id, name, ip, 'online', now, now, record.uptime, trafficVolume, threatScore, record.version, osInfo);
+    io.emit('agent_registered', getById(id));
+    return getById(id)!;
+  };
+
   // ── Router ───────────────────────────────────────────────────────────────
   const router = Router();
 
@@ -197,5 +251,5 @@ export function createAgentManager(db: Database.Database, io: SocketServer) {
     res.json({ status: 'removed' });
   });
 
-  return { router, getAll, getById, agentStore };
+  return { router, getAll, getById, upsertFromTelemetry, agentStore };
 }
